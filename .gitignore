@@ -1,0 +1,19 @@
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Python / Backend
+backend/__pycache__/
+backend/.venv/
+*.pyc
+*.pyo
+
+# Secrets & local runtime data
+backend/.env
+backend/gazead.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db

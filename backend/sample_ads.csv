@@ -1,0 +1,9 @@
+ad_id,title,description,category,image_url,target_url,is_active
+a1,FitLife,Personal fitness plans,Fitness,https://placehold.co/400x220?text=Fitness,https://example.com,true
+a2,CodeCamp,Learn programming,Education,https://placehold.co/400x220?text=Education,https://example.com,true
+a3,Explore India,Travel ideas,Travel,https://placehold.co/400x220?text=Travel,https://example.com,true
+a4,Smart Savings,Finance tools,Finance,https://placehold.co/400x220?text=Finance,https://example.com,true
+a5,TechWorld,Technology products,Technology,https://placehold.co/400x220?text=Tech,https://example.com,true
+a6,Yoga Daily,Yoga sessions,Fitness,https://placehold.co/400x220?text=Yoga,https://example.com,true
+a7,Kannada Learn,Language learning,Education,https://placehold.co/400x220?text=Kannada,https://example.com,true
+a8,Weekend Trails,Outdoor travel,Travel,https://placehold.co/400x220?text=Trails,https://example.com,true
