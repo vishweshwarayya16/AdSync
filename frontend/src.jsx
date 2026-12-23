@@ -62,6 +62,7 @@ function App() {
   const [evalRows, setEvalRows] = useState([]);
   const [evalMeta, setEvalMeta] = useState(null);
   const [adminUsers, setAdminUsers] = useState([]);
+  const [pricingData, setPricingData] = useState(null);
   const [tracking, setTracking] = useState(false);
   const [activeQuad, setActiveQuad] = useState(null);
 
@@ -534,6 +535,15 @@ function App() {
       .catch((e) => setMsg(e.message));
   }
 
+  function openAdminPricing() {
+    if (tracking) stopTrackerQuietly();
+    setMsg('');
+    setPage('AdminPricing');
+    req('/admin/pricing')
+      .then(setPricingData)
+      .catch((e) => setMsg(e.message));
+  }
+
   async function add(e) {
     e.preventDefault();
     const f = e.target;
@@ -572,7 +582,11 @@ function App() {
           {page === 'User' && authUser && (
             <span className="badge">User: {authUser.username}</span>
           )}
-          {(page === 'Admin' || page === 'Evaluation' || page === 'AdminUsers') && authUser && (
+          {(page === 'Admin' ||
+            page === 'Evaluation' ||
+            page === 'AdminUsers' ||
+            page === 'AdminPricing') &&
+            authUser && (
             <span className="badge">Admin: {authUser.username}</span>
           )}
         </div>
@@ -589,7 +603,10 @@ function App() {
               </button>
             </>
           )}
-          {(page === 'Admin' || page === 'Evaluation' || page === 'AdminUsers') && (
+          {(page === 'Admin' ||
+            page === 'Evaluation' ||
+            page === 'AdminUsers' ||
+            page === 'AdminPricing') && (
             <>
               <button
                 className={page === 'Admin' ? 'active' : ''}
@@ -602,6 +619,12 @@ function App() {
                 onClick={openAdminUsers}
               >
                 Users
+              </button>
+              <button
+                className={page === 'AdminPricing' ? 'active' : ''}
+                onClick={openAdminPricing}
+              >
+                Ad Pricing
               </button>
               <button
                 className={page === 'Evaluation' ? 'active' : ''}
@@ -1093,6 +1116,84 @@ function App() {
                 ))}
               </tbody>
             </table>
+          )}
+        </section>
+      )}
+
+      {page === 'AdminPricing' && (
+        <section className="panel">
+          <h2>Ad Pricing Estimator (CPC Model)</h2>
+          <p className="muted-note" style={{ marginBottom: '14px' }}>
+            Advertisers pay per verified interest click (CPC), scaled by how
+            long users gaze at the ad (up to 1.5x attention bonus).
+          </p>
+
+          {pricingData && (
+            <>
+              <div className="ml-kpis" style={{ marginBottom: '18px' }}>
+                <div className="kpi-card">
+                  <span className="kpi-label">Total Est. Revenue</span>
+                  <strong className="kpi-value">
+                    ₹{pricingData.total_revenue.toFixed(2)}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Verified Clicks (Yes)</span>
+                  <strong className="kpi-value">{pricingData.total_clicks}</strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Gaze Impressions</span>
+                  <strong className="kpi-value">
+                    {pricingData.total_impressions}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Avg. Effective CPC</span>
+                  <strong className="kpi-value">
+                    ₹{pricingData.avg_cpc.toFixed(2)}
+                  </strong>
+                </div>
+              </div>
+
+              {pricingData.ads.length === 0 ? (
+                <p>No advertisements found yet.</p>
+              ) : (
+                <table>
+                  <tbody>
+                    <tr>
+                      <th>Product Name</th>
+                      <th>Category</th>
+                      <th>Impressions</th>
+                      <th>Avg Gaze (s)</th>
+                      <th>Clicks (Yes)</th>
+                      <th>CTR</th>
+                      <th>Base CPC</th>
+                      <th>Attention Bonus</th>
+                      <th>Effective CPC</th>
+                      <th>Est. Revenue</th>
+                    </tr>
+                    {pricingData.ads.map((r) => (
+                      <tr key={r.ad_id}>
+                        <td>
+                          <b>{r.product_name}</b>
+                        </td>
+                        <td>{r.product_category}</td>
+                        <td>{r.impressions}</td>
+                        <td>{r.avg_gaze_seconds.toFixed(2)}s</td>
+                        <td>{r.clicks}</td>
+                        <td>{r.ctr_pct}%</td>
+                        <td>₹{r.base_cpc.toFixed(2)}</td>
+                        <td>{r.attention_multiplier}x</td>
+                        <td>₹{r.effective_cpc.toFixed(2)}</td>
+                        <td>
+                          <b>₹{r.estimated_revenue.toFixed(2)}</b>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </>
           )}
         </section>
       )}

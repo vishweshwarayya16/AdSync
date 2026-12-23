@@ -34,6 +34,7 @@ from ml import (
     predict_top_category_for_new_user,
     rank_ads,
 )
+from pricing import calculate_ad_pricing
 
 engine = create_engine("sqlite:///./gazead.db", connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
@@ -817,6 +818,11 @@ def admin_users(db: Session = Depends(dbdep)):
         }
         for u in users
     ]
+
+
+@app.get("/admin/pricing")
+def admin_pricing(db: Session = Depends(dbdep)):
+    return calculate_ad_pricing(db, Ad, Gaze, Feedback)
 
 
 @app.post("/feedback")
