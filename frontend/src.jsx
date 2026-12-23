@@ -1124,8 +1124,8 @@ function App() {
         <section className="panel">
           <h2>Ad Pricing Estimator (CPC Model)</h2>
           <p className="muted-note" style={{ marginBottom: '14px' }}>
-            Advertisers pay per verified interest click (CPC), scaled by how
-            long users gaze at the ad (up to 1.5x attention bonus).
+            Pure Cost Per Click (CPC): advertisers pay only per verified ad
+            click (Interested = Yes).
           </p>
 
           {pricingData && (
@@ -1138,17 +1138,17 @@ function App() {
                   </strong>
                 </div>
                 <div className="kpi-card">
-                  <span className="kpi-label">Verified Clicks (Yes)</span>
+                  <span className="kpi-label">Ad Clicks (Yes)</span>
                   <strong className="kpi-value">{pricingData.total_clicks}</strong>
                 </div>
                 <div className="kpi-card">
-                  <span className="kpi-label">Gaze Impressions</span>
+                  <span className="kpi-label">Impressions</span>
                   <strong className="kpi-value">
                     {pricingData.total_impressions}
                   </strong>
                 </div>
                 <div className="kpi-card">
-                  <span className="kpi-label">Avg. Effective CPC</span>
+                  <span className="kpi-label">Avg. CPC Rate</span>
                   <strong className="kpi-value">
                     ₹{pricingData.avg_cpc.toFixed(2)}
                   </strong>
@@ -1164,12 +1164,9 @@ function App() {
                       <th>Product Name</th>
                       <th>Category</th>
                       <th>Impressions</th>
-                      <th>Avg Gaze (s)</th>
                       <th>Clicks (Yes)</th>
                       <th>CTR</th>
-                      <th>Base CPC</th>
-                      <th>Attention Bonus</th>
-                      <th>Effective CPC</th>
+                      <th>CPC Rate</th>
                       <th>Est. Revenue</th>
                     </tr>
                     {pricingData.ads.map((r) => (
@@ -1179,12 +1176,9 @@ function App() {
                         </td>
                         <td>{r.product_category}</td>
                         <td>{r.impressions}</td>
-                        <td>{r.avg_gaze_seconds.toFixed(2)}s</td>
                         <td>{r.clicks}</td>
                         <td>{r.ctr_pct}%</td>
-                        <td>₹{r.base_cpc.toFixed(2)}</td>
-                        <td>{r.attention_multiplier}x</td>
-                        <td>₹{r.effective_cpc.toFixed(2)}</td>
+                        <td>₹{r.cpc.toFixed(2)}</td>
                         <td>
                           <b>₹{r.estimated_revenue.toFixed(2)}</b>
                         </td>
