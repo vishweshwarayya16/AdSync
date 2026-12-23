@@ -19,18 +19,33 @@ user the moment they register (cold-start prediction).
 """
 
 from datetime import datetime, timezone
+import csv
+import hashlib
+from pathlib import Path
 import random
 
 import numpy as np
 from sklearn.compose import ColumnTransformer
-from sklearn.metrics import accuracy_score, roc_auc_score
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier, export_text
 from sqlalchemy import func
 
 MIN_TRAINING_ROWS = 4
 DEFAULT_AGE = 25.0
+KAGGLE_DATASET_PATH = Path(__file__).resolve().parent / "datasets" / "advertising.csv"
+DEFAULT_CATEGORIES = ["fitness", "dress", "electronics", "fashion", "home"]
+_KAGGLE_RAW_CACHE: list[dict] | None = None
 
 
 def calculate_age(dob_str: str) -> int | None:
@@ -89,17 +104,81 @@ def _average_category_gaze_time(db, category: str, Ad, Gaze, username: str | Non
     return float(global_avg or 0.0)
 
 
+def _load_kaggle_raw_rows() -> list[dict]:
+    """Load and cache raw rows from the Kaggle Ad Click Prediction dataset (advertising.csv)."""
+    global _KAGGLE_RAW_CACHE
+    if _KAGGLE_RAW_CACHE is not None:
+        return _KAGGLE_RAW_CACHE
+    if not KAGGLE_DATASET_PATH.exists():
+        _KAGGLE_RAW_CACHE = []
+        return _KAGGLE_RAW_CACHE
+
+    rows = []
+    with KAGGLE_DATASET_PATH.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for r in reader:
+            try:
+                age = float(r["Age"])
+                time_on_site = float(r["Daily Time Spent on Site"])
+                male_flag = int(float(r["Male"]))
+                clicked = int(float(r["Clicked on Ad"]))
+                topic = (r.get("Ad Topic Line") or "").strip()
+            except (KeyError, TypeError, ValueError):
+                continue
+            rows.append(
+                {
+                    "age": age,
+                    "gaze_time": round((time_on_site / 95.0) * 20.0, 2),
+                    "gender": "male" if male_flag == 1 else "female",
+                    "topic": topic,
+                    "interested": 1 if clicked == 1 else 0,
+                }
+            )
+    _KAGGLE_RAW_CACHE = rows
+    return _KAGGLE_RAW_CACHE
+
+
+def _map_topic_to_category(topic: str, categories: list[str]) -> str:
+    """Deterministically map a Kaggle Ad Topic Line into one of the active AdSync categories."""
+    if not categories:
+        categories = DEFAULT_CATEGORIES
+    digest = hashlib.md5((topic or "general").encode("utf-8")).hexdigest()
+    idx = int(digest, 16) % len(categories)
+    return categories[idx]
+
+
 def build_training_data(db, UserAccount, Ad, Gaze, Feedback):
-    """Collect training dataset (X, y) from all existing users' feedback & gaze logs.
+    """Collect training dataset (X, y, sample_weights, counts) from Kaggle pre-training + live DB.
 
     Each row in X is: [age, gaze_time, gender, product_category]
     Each value in y is: interested (1 = Yes, 0 = No)
     """
-    feedback_rows = db.query(Feedback).all()
-    ad_map = {a.ad_id: a for a in db.query(Ad).all()}
-    user_cache: dict[str, tuple[float, str]] = {}
+    ad_objs = db.query(Ad).all()
+    ad_map = {a.ad_id: a for a in ad_objs}
+    active_cats = sorted(
+        {
+            (a.category or "").strip().lower()
+            for a in ad_objs
+            if getattr(a, "is_active", True) and (a.category or "").strip()
+        }
+    )
+    if not active_cats:
+        active_cats = list(DEFAULT_CATEGORIES)
 
-    X, y = [], []
+    X, y, weights = [], [], []
+
+    # 1. Pre-training rows from Kaggle advertising.csv (weight 1.0 each)
+    kaggle_rows = _load_kaggle_raw_rows()
+    for r in kaggle_rows:
+        cat = _map_topic_to_category(r["topic"], active_cats)
+        X.append([r["age"], r["gaze_time"], r["gender"], cat])
+        y.append(r["interested"])
+        weights.append(1.0)
+
+    # 2. Live user gaze + feedback rows from gazead.db (higher weight 5.0 so live users steer personalization)
+    feedback_rows = db.query(Feedback).all()
+    user_cache: dict[str, tuple[float, str]] = {}
+    live_count = 0
     for f in feedback_rows:
         ad_obj = ad_map.get(f.ad_id)
         if not ad_obj:
@@ -120,43 +199,50 @@ def build_training_data(db, UserAccount, Ad, Gaze, Feedback):
         category = (ad_obj.category or "General").strip().lower()
         X.append([age, gaze_time, gender, category])
         y.append(int(f.interested))
+        weights.append(5.0)
+        live_count += 1
 
-    return X, y
+    meta = {"kaggle_rows": len(kaggle_rows), "live_feedback_rows": live_count}
+    return X, y, weights, meta
 
 
-def train_model(db, UserAccount, Ad, Gaze, Feedback):
-    """Train a Decision Tree on [age, gaze_time, gender, product_category] -> interested.
-
-    Returns (model, X_array, y) or (None, X, y) if fewer than MIN_TRAINING_ROWS
-    mixed Yes/No feedback rows exist.
-    """
-    X, y = build_training_data(db, UserAccount, Ad, Gaze, Feedback)
-    if len(y) < MIN_TRAINING_ROWS or len(set(y)) < 2:
-        return None, X, y
-
+def _build_pipeline() -> Pipeline:
     preprocessor = ColumnTransformer(
         transformers=[
             ("num", "passthrough", [0, 1]),                           # age, gaze_time
             ("cat", OneHotEncoder(handle_unknown="ignore"), [2, 3]),  # gender, product_category
         ]
     )
-    model = Pipeline(
+    return Pipeline(
         steps=[
             ("preprocess", preprocessor),
             (
                 "clf",
                 DecisionTreeClassifier(
                     max_depth=4,
-                    min_samples_leaf=1,
+                    min_samples_leaf=5,
                     class_weight="balanced",
                     random_state=42,
                 ),
             ),
         ]
     )
+
+
+def train_model(db, UserAccount, Ad, Gaze, Feedback):
+    """Train a Decision Tree on [age, gaze_time, gender, product_category] -> interested.
+
+    Returns (model, X_array, y, weights, meta) or (None, X, y, weights, meta) if insufficient data.
+    """
+    X, y, weights, meta = build_training_data(db, UserAccount, Ad, Gaze, Feedback)
+    if len(y) < MIN_TRAINING_ROWS or len(set(y)) < 2:
+        return None, X, y, weights, meta
+
+    model = _build_pipeline()
     X_arr = np.array(X, dtype=object)
-    model.fit(X_arr, y)
-    return model, X_arr, y
+    w_arr = np.array(weights, dtype=float)
+    model.fit(X_arr, y, clf__sample_weight=w_arr)
+    return model, X_arr, y, w_arr, meta
 
 
 def predict_categories_for_user(db, age: float, gender: str, UserAccount, Ad, Gaze, Feedback):
@@ -166,7 +252,7 @@ def predict_categories_for_user(db, age: float, gender: str, UserAccount, Ad, Ga
     Returns list of dicts sorted by highest predicted probability:
       [{"category": "Fitness", "probability": 0.87}, ...]
     """
-    model, _, _ = train_model(db, UserAccount, Ad, Gaze, Feedback)
+    model, _, _, _, _ = train_model(db, UserAccount, Ad, Gaze, Feedback)
     active_ads = db.query(Ad).filter_by(is_active=True).all()
 
     # Unique categories preserving display casing
@@ -298,7 +384,7 @@ def rank_ads(
 
     # Fallback / adaptive swap ranking with Decision Tree
     age, gender = _get_user_demographics(db, username, UserAccount)
-    model, _, _ = train_model(db, UserAccount, Ad, Gaze, Feedback)
+    model, _, _, _, _ = train_model(db, UserAccount, Ad, Gaze, Feedback)
 
     scored = []
     for ad in ads:
@@ -339,16 +425,24 @@ def rank_ads(
 
 
 def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
-    """Return ML metadata, learned Decision Tree rules, and training diagnostics."""
+    """Return ML metadata, learned Decision Tree rules, and 80/20 held-out test metrics."""
     info = {
         "ml_model": "DecisionTreeClassifier",
         "ml_features": ["age", "gaze_time", "gender", "product_category"],
         "ml_target": "interested",
+        "dataset_source": (
+            "Kaggle Ad Click Prediction (advertising.csv) + Live GazeAd DB"
+            if KAGGLE_DATASET_PATH.exists()
+            else "Live GazeAd DB only"
+        ),
         "ml_status": (
             f"Need at least {MIN_TRAINING_ROWS} labelled feedback rows with both Yes and No for Decision Tree."
         ),
     }
-    model, X_arr, y = train_model(db, UserAccount, Ad, Gaze, Feedback)
+    model, X_arr, y, w_arr, meta = train_model(db, UserAccount, Ad, Gaze, Feedback)
+    info.update(meta)
+    info["total_training_rows"] = len(y)
+
     if model is not None:
         pre = model.named_steps["preprocess"]
         clf = model.named_steps["clf"]
@@ -358,12 +452,118 @@ def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
         feature_names = ["age", "gaze_time"] + cat_names
 
         info["ml_status"] = "Active (OneHotEncoder[gender, product_category] + DecisionTreeClassifier)"
-        info["training_accuracy_diagnostic"] = float(accuracy_score(y, model.predict(X_arr)))
-        info["training_roc_auc_diagnostic"] = float(
-            roc_auc_score(y, model.predict_proba(X_arr)[:, 1])
+        info["training_accuracy_diagnostic"] = round(float(accuracy_score(y, model.predict(X_arr))), 4)
+        info["training_roc_auc_diagnostic"] = round(
+            float(roc_auc_score(y, model.predict_proba(X_arr)[:, 1])), 4
         )
         info["decision_tree_rules"] = export_text(clf, feature_names=feature_names)
-        info["metric_warning"] = (
-            "Training diagnostics only. Use held-out users/sessions for research evaluation."
-        )
+
+        # Feature importance grouped by the 4 human-readable features
+        raw_imp = clf.feature_importances_
+        grouped_imp = {
+            "age": float(raw_imp[0]) if len(raw_imp) > 0 else 0.0,
+            "gaze_time": float(raw_imp[1]) if len(raw_imp) > 1 else 0.0,
+            "gender": 0.0,
+            "product_category": 0.0,
+        }
+        for idx, name in enumerate(cat_names, start=2):
+            if idx >= len(raw_imp):
+                break
+            if name.startswith("gender_"):
+                grouped_imp["gender"] += float(raw_imp[idx])
+            elif name.startswith("category_"):
+                grouped_imp["product_category"] += float(raw_imp[idx])
+        info["feature_importance"] = [
+            {"feature": k, "importance": round(v * 100.0, 1)}
+            for k, v in sorted(grouped_imp.items(), key=lambda x: x[1], reverse=True)
+        ]
+
+        # Real 80/20 stratified train-test evaluation + 3-model comparison
+        if len(y) >= 20:
+            X_train, X_test, y_train, y_test, w_train, _ = train_test_split(
+                X_arr, y, w_arr, test_size=0.2, random_state=42, stratify=y
+            )
+            eval_pipe = _build_pipeline()
+            eval_pipe.fit(X_train, y_train, clf__sample_weight=w_train)
+            y_pred = eval_pipe.predict(X_test)
+            y_prob = eval_pipe.predict_proba(X_test)[:, 1]
+            info["test_split"] = f"80/20 stratified ({len(y_train)} train / {len(y_test)} test)"
+            info["test_accuracy"] = round(float(accuracy_score(y_test, y_pred)), 4)
+            info["test_precision"] = round(float(precision_score(y_test, y_pred, zero_division=0)), 4)
+            info["test_recall"] = round(float(recall_score(y_test, y_pred, zero_division=0)), 4)
+            info["test_f1"] = round(float(f1_score(y_test, y_pred, zero_division=0)), 4)
+            info["test_roc_auc"] = round(float(roc_auc_score(y_test, y_prob)), 4)
+
+            candidates = [
+                ("Decision Tree (Active)", eval_pipe, True),
+                (
+                    "Random Forest",
+                    Pipeline(
+                        steps=[
+                            (
+                                "preprocess",
+                                ColumnTransformer(
+                                    transformers=[
+                                        ("num", "passthrough", [0, 1]),
+                                        ("cat", OneHotEncoder(handle_unknown="ignore"), [2, 3]),
+                                    ]
+                                ),
+                            ),
+                            (
+                                "clf",
+                                RandomForestClassifier(
+                                    n_estimators=100,
+                                    max_depth=6,
+                                    class_weight="balanced",
+                                    random_state=42,
+                                ),
+                            ),
+                        ]
+                    ),
+                    False,
+                ),
+                (
+                    "Logistic Regression",
+                    Pipeline(
+                        steps=[
+                            (
+                                "preprocess",
+                                ColumnTransformer(
+                                    transformers=[
+                                        ("num", StandardScaler(), [0, 1]),
+                                        ("cat", OneHotEncoder(handle_unknown="ignore"), [2, 3]),
+                                    ]
+                                ),
+                            ),
+                            (
+                                "clf",
+                                LogisticRegression(
+                                    max_iter=500,
+                                    class_weight="balanced",
+                                    random_state=42,
+                                ),
+                            ),
+                        ]
+                    ),
+                    False,
+                ),
+            ]
+            comparison = []
+            for label, pipe, already_fit in candidates:
+                if not already_fit:
+                    pipe.fit(X_train, y_train, clf__sample_weight=w_train)
+                pred = pipe.predict(X_test)
+                prob = pipe.predict_proba(X_test)[:, 1]
+                comparison.append(
+                    {
+                        "model": label,
+                        "accuracy": round(float(accuracy_score(y_test, pred)) * 100, 1),
+                        "precision": round(float(precision_score(y_test, pred, zero_division=0)) * 100, 1),
+                        "recall": round(float(recall_score(y_test, pred, zero_division=0)) * 100, 1),
+                        "f1": round(float(f1_score(y_test, pred, zero_division=0)) * 100, 1),
+                        "roc_auc": round(float(roc_auc_score(y_test, prob)) * 100, 1),
+                    }
+                )
+            info["model_comparison"] = comparison
+
     return info

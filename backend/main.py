@@ -908,6 +908,22 @@ def evaluation(db: Session = Depends(dbdep)):
     }
     result.update(evaluate_model(db, UserAccount, Ad, Gaze, Feedback))
     ad_map = {a.ad_id: a for a in db.query(Ad).all()}
+    cat_gaze = {}
+    total_gaze_all = 0.0
+    for g in gs:
+        ad_obj = ad_map.get(g.ad_id)
+        cat_name = ad_obj.category if ad_obj and ad_obj.category else "General"
+        secs = float(g.gaze_seconds or 0.0)
+        cat_gaze[cat_name] = cat_gaze.get(cat_name, 0.0) + secs
+        total_gaze_all += secs
+    result["category_attention"] = [
+        {
+            "category": cat,
+            "gaze_seconds": round(secs, 2),
+            "share_pct": round((secs / total_gaze_all) * 100.0, 1) if total_gaze_all > 0 else 0.0,
+        }
+        for cat, secs in sorted(cat_gaze.items(), key=lambda x: x[1], reverse=True)
+    ]
     fb_map = {}
     for f in fs:
         fb_sid = (f.session_id or "").strip()

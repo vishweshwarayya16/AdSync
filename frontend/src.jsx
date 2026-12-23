@@ -60,6 +60,7 @@ function App() {
   const [msg, setMsg] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [evalRows, setEvalRows] = useState([]);
+  const [evalMeta, setEvalMeta] = useState(null);
   const [adminUsers, setAdminUsers] = useState([]);
   const [tracking, setTracking] = useState(false);
   const [activeQuad, setActiveQuad] = useState(null);
@@ -517,7 +518,10 @@ function App() {
     setMsg('');
     setPage('Evaluation');
     req('/evaluation')
-      .then((res) => setEvalRows(res.records || []))
+      .then((res) => {
+        setEvalRows(res.records || []);
+        setEvalMeta(res);
+      })
       .catch((e) => setMsg(e.message));
   }
 
@@ -1095,7 +1099,131 @@ function App() {
 
       {page === 'Evaluation' && (
         <section className="panel">
-          <h2>Evaluation</h2>
+          <h2>Evaluation &amp; ML Insights</h2>
+
+          {evalMeta && (
+            <div className="ml-dashboard">
+              <div className="ml-kpis">
+                <div className="kpi-card">
+                  <span className="kpi-label">Test Accuracy (80/20)</span>
+                  <strong className="kpi-value">
+                    {evalMeta.test_accuracy != null
+                      ? `${(evalMeta.test_accuracy * 100).toFixed(1)}%`
+                      : 'N/A'}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Test Precision</span>
+                  <strong className="kpi-value">
+                    {evalMeta.test_precision != null
+                      ? `${(evalMeta.test_precision * 100).toFixed(1)}%`
+                      : 'N/A'}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Test ROC-AUC</span>
+                  <strong className="kpi-value">
+                    {evalMeta.test_roc_auc != null
+                      ? `${(evalMeta.test_roc_auc * 100).toFixed(1)}%`
+                      : 'N/A'}
+                  </strong>
+                </div>
+                <div className="kpi-card">
+                  <span className="kpi-label">Training Samples</span>
+                  <strong className="kpi-value">
+                    {evalMeta.total_training_rows ?? 0}
+                  </strong>
+                  <small className="kpi-sub">
+                    {evalMeta.kaggle_rows ?? 0} Kaggle +{' '}
+                    {evalMeta.live_feedback_rows ?? 0} Live
+                  </small>
+                </div>
+              </div>
+
+              <div className="ml-grid">
+                <div className="ml-box">
+                  <h3>Feature Importance</h3>
+                  {(evalMeta.feature_importance || []).map((f) => (
+                    <div className="bar-row" key={f.feature}>
+                      <span className="bar-label">{f.feature}</span>
+                      <div className="bar-track">
+                        <div
+                          className="bar-fill"
+                          style={{ width: `${Math.max(f.importance, 2)}%` }}
+                        />
+                      </div>
+                      <span className="bar-pct">{f.importance}%</span>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="ml-box">
+                  <h3>Gaze Attention by Category</h3>
+                  {(!evalMeta.category_attention ||
+                    evalMeta.category_attention.length === 0) ? (
+                    <p className="muted-note">
+                      No gaze sessions recorded yet.
+                    </p>
+                  ) : (
+                    evalMeta.category_attention.map((c) => (
+                      <div className="bar-row" key={c.category}>
+                        <span className="bar-label">{c.category}</span>
+                        <div className="bar-track">
+                          <div
+                            className="bar-fill bar-fill-teal"
+                            style={{ width: `${Math.max(c.share_pct, 2)}%` }}
+                          />
+                        </div>
+                        <span className="bar-pct">
+                          {c.share_pct}% ({c.gaze_seconds}s)
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {evalMeta.model_comparison &&
+                evalMeta.model_comparison.length > 0 && (
+                  <div className="ml-box">
+                    <h3>Model Comparison ({evalMeta.test_split})</h3>
+                    <table>
+                      <tbody>
+                        <tr>
+                          <th>Algorithm</th>
+                          <th>Accuracy</th>
+                          <th>Precision</th>
+                          <th>Recall</th>
+                          <th>F1-Score</th>
+                          <th>ROC-AUC</th>
+                        </tr>
+                        {evalMeta.model_comparison.map((m) => (
+                          <tr key={m.model}>
+                            <td>
+                              <b>{m.model}</b>
+                            </td>
+                            <td>{m.accuracy}%</td>
+                            <td>{m.precision}%</td>
+                            <td>{m.recall}%</td>
+                            <td>{m.f1}%</td>
+                            <td>{m.roc_auc}%</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+              {evalMeta.decision_tree_rules && (
+                <details className="tree-details">
+                  <summary>View Learned Decision Tree Rules</summary>
+                  <pre>{evalMeta.decision_tree_rules}</pre>
+                </details>
+              )}
+            </div>
+          )}
+
+          <h3>Session Gaze Records</h3>
           {evalRows.length === 0 ? (
             <p>
               No session gaze data recorded yet. Log in as a user, click{' '}
