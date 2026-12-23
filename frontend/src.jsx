@@ -1105,20 +1105,31 @@ function App() {
             <div className="ml-dashboard">
               <div className="ml-kpis">
                 <div className="kpi-card">
-                  <span className="kpi-label">Test Accuracy (80/20)</span>
+                  <span className="kpi-label">Model ({evalMeta.ml_model})</span>
                   <strong className="kpi-value">
                     {evalMeta.test_accuracy != null
                       ? `${(evalMeta.test_accuracy * 100).toFixed(1)}%`
                       : 'N/A'}
                   </strong>
+                  <small className="kpi-sub">80/20 Test Accuracy</small>
                 </div>
                 <div className="kpi-card">
-                  <span className="kpi-label">Test Precision</span>
+                  <span className="kpi-label">Precision / Recall</span>
                   <strong className="kpi-value">
                     {evalMeta.test_precision != null
                       ? `${(evalMeta.test_precision * 100).toFixed(1)}%`
                       : 'N/A'}
                   </strong>
+                  <small className="kpi-sub">
+                    Recall:{' '}
+                    {evalMeta.test_recall != null
+                      ? `${(evalMeta.test_recall * 100).toFixed(1)}%`
+                      : 'N/A'}{' '}
+                    · F1:{' '}
+                    {evalMeta.test_f1 != null
+                      ? `${(evalMeta.test_f1 * 100).toFixed(1)}%`
+                      : 'N/A'}
+                  </small>
                 </div>
                 <div className="kpi-card">
                   <span className="kpi-label">Test ROC-AUC</span>
@@ -1127,6 +1138,9 @@ function App() {
                       ? `${(evalMeta.test_roc_auc * 100).toFixed(1)}%`
                       : 'N/A'}
                   </strong>
+                  <small className="kpi-sub">
+                    {evalMeta.test_split || 'Held-out split'}
+                  </small>
                 </div>
                 <div className="kpi-card">
                   <span className="kpi-label">Training Samples</span>
@@ -1183,40 +1197,9 @@ function App() {
                 </div>
               </div>
 
-              {evalMeta.model_comparison &&
-                evalMeta.model_comparison.length > 0 && (
-                  <div className="ml-box">
-                    <h3>Model Comparison ({evalMeta.test_split})</h3>
-                    <table>
-                      <tbody>
-                        <tr>
-                          <th>Algorithm</th>
-                          <th>Accuracy</th>
-                          <th>Precision</th>
-                          <th>Recall</th>
-                          <th>F1-Score</th>
-                          <th>ROC-AUC</th>
-                        </tr>
-                        {evalMeta.model_comparison.map((m) => (
-                          <tr key={m.model}>
-                            <td>
-                              <b>{m.model}</b>
-                            </td>
-                            <td>{m.accuracy}%</td>
-                            <td>{m.precision}%</td>
-                            <td>{m.recall}%</td>
-                            <td>{m.f1}%</td>
-                            <td>{m.roc_auc}%</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
               {evalMeta.decision_tree_rules && (
                 <details className="tree-details">
-                  <summary>View Learned Decision Tree Rules</summary>
+                  <summary>View Sample Random Forest Tree Rules</summary>
                   <pre>{evalMeta.decision_tree_rules}</pre>
                 </details>
               )}

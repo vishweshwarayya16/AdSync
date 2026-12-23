@@ -1,8 +1,9 @@
 """
 AdSync Machine Learning Module (ml.py)
 ======================================
-Uses a Decision Tree classifier to predict whether a user is interested (Yes = 1, No = 0)
-in an advertisement category based on:
+Uses a Random Forest classifier (RandomForestClassifier) — selected as the best-performing
+model for AdSync — to predict whether a user is interested (Yes = 1, No = 0) in an
+advertisement category based on:
 
   Input Features (X):
     1. age              (numeric, passthrough)  - User's age in years
@@ -26,7 +27,6 @@ import random
 import numpy as np
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
     f1_score,
@@ -36,8 +36,8 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.tree import DecisionTreeClassifier, export_text
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.tree import export_text
 from sqlalchemy import func
 
 MIN_TRAINING_ROWS = 4
@@ -196,26 +196,25 @@ def build_training_data(db, UserAccount, Ad, Gaze, Feedback):
     return X, y, weights, meta
 
 
-def _build_pipeline(clf=None, scale_num: bool = False) -> Pipeline:
-    num_trans = StandardScaler() if scale_num else "passthrough"
+def _build_pipeline() -> Pipeline:
     preprocessor = ColumnTransformer(
         transformers=[
-            ("num", num_trans, [0, 1]),                           # age, gaze_time
+            ("num", "passthrough", [0, 1]),                           # age, gaze_time
             ("cat", OneHotEncoder(handle_unknown="ignore"), [2, 3]),  # gender, product_category
         ]
     )
-    if clf is None:
-        clf = DecisionTreeClassifier(
-            max_depth=4,
-            min_samples_leaf=5,
-            class_weight="balanced",
-            random_state=42,
-        )
+    clf = RandomForestClassifier(
+        n_estimators=100,
+        max_depth=6,
+        min_samples_leaf=5,
+        class_weight="balanced",
+        random_state=42,
+    )
     return Pipeline(steps=[("preprocess", preprocessor), ("clf", clf)])
 
 
 def train_model(db, UserAccount, Ad, Gaze, Feedback):
-    """Train Decision Tree on [age, gaze_time, gender, product_category] -> interested."""
+    """Train Random Forest on [age, gaze_time, gender, product_category] -> interested."""
     X, y, weights, meta = build_training_data(db, UserAccount, Ad, Gaze, Feedback)
     if len(y) < MIN_TRAINING_ROWS or len(set(y)) < 2:
         return None, X, y, weights, meta
@@ -404,9 +403,9 @@ def rank_ads(
 
 
 def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
-    """Return ML metadata, feature importance, 3-model 80/20 comparison, and tree rules."""
+    """Return selected Random Forest metadata, feature importance, and 80/20 test metrics."""
     info = {
-        "ml_model": "DecisionTreeClassifier",
+        "ml_model": "RandomForestClassifier",
         "ml_features": ["age", "gaze_time", "gender", "product_category"],
         "ml_target": "interested",
         "dataset_source": (
@@ -415,7 +414,7 @@ def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
             else "Live GazeAd DB only"
         ),
         "ml_status": (
-            f"Need at least {MIN_TRAINING_ROWS} labelled feedback rows with both Yes and No for Decision Tree."
+            f"Need at least {MIN_TRAINING_ROWS} labelled feedback rows with both Yes and No for Random Forest."
         ),
     }
     model, X_arr, y, w_arr, meta = train_model(db, UserAccount, Ad, Gaze, Feedback)
@@ -430,12 +429,12 @@ def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
         )
         feature_names = ["age", "gaze_time"] + cat_names
 
-        info["ml_status"] = "Active (Customer Purchase Pre-Training + Live Gaze Decision Tree)"
+        info["ml_status"] = "Active (RandomForestClassifier — Customer Purchase + Live Gaze)"
         info["training_accuracy_diagnostic"] = round(float(accuracy_score(y, model.predict(X_arr))), 4)
         info["training_roc_auc_diagnostic"] = round(
             float(roc_auc_score(y, model.predict_proba(X_arr)[:, 1])), 4
         )
-        info["decision_tree_rules"] = export_text(clf, feature_names=feature_names)
+        info["decision_tree_rules"] = export_text(clf.estimators_[0], feature_names=feature_names)
 
         raw_imp = clf.feature_importances_
         grouped_imp = {
@@ -460,52 +459,15 @@ def evaluate_model(db, UserAccount, Ad, Gaze, Feedback) -> dict:
             X_train, X_test, y_train, y_test, w_train, _ = train_test_split(
                 X_arr, y, w_arr, test_size=0.2, random_state=42, stratify=y
             )
-            candidates = [
-                ("Decision Tree (Active)", _build_pipeline()),
-                (
-                    "Random Forest",
-                    _build_pipeline(
-                        RandomForestClassifier(
-                            n_estimators=100,
-                            max_depth=6,
-                            class_weight="balanced",
-                            random_state=42,
-                        )
-                    ),
-                ),
-                (
-                    "Logistic Regression",
-                    _build_pipeline(
-                        LogisticRegression(
-                            max_iter=500,
-                            class_weight="balanced",
-                            random_state=42,
-                        ),
-                        scale_num=True,
-                    ),
-                ),
-            ]
-            comparison = []
-            for label, pipe in candidates:
-                pipe.fit(X_train, y_train, clf__sample_weight=w_train)
-                pred = pipe.predict(X_test)
-                prob = pipe.predict_proba(X_test)[:, 1]
-                comparison.append(
-                    {
-                        "model": label,
-                        "accuracy": round(float(accuracy_score(y_test, pred)) * 100, 1),
-                        "precision": round(float(precision_score(y_test, pred, zero_division=0)) * 100, 1),
-                        "recall": round(float(recall_score(y_test, pred, zero_division=0)) * 100, 1),
-                        "f1": round(float(f1_score(y_test, pred, zero_division=0)) * 100, 1),
-                        "roc_auc": round(float(roc_auc_score(y_test, prob)) * 100, 1),
-                    }
-                )
+            eval_pipe = _build_pipeline()
+            eval_pipe.fit(X_train, y_train, clf__sample_weight=w_train)
+            pred = eval_pipe.predict(X_test)
+            prob = eval_pipe.predict_proba(X_test)[:, 1]
             info["test_split"] = f"80/20 stratified ({len(y_train)} train / {len(y_test)} test)"
-            info["test_accuracy"] = round(comparison[0]["accuracy"] / 100.0, 4)
-            info["test_precision"] = round(comparison[0]["precision"] / 100.0, 4)
-            info["test_recall"] = round(comparison[0]["recall"] / 100.0, 4)
-            info["test_f1"] = round(comparison[0]["f1"] / 100.0, 4)
-            info["test_roc_auc"] = round(comparison[0]["roc_auc"] / 100.0, 4)
-            info["model_comparison"] = comparison
+            info["test_accuracy"] = round(float(accuracy_score(y_test, pred)), 4)
+            info["test_precision"] = round(float(precision_score(y_test, pred, zero_division=0)), 4)
+            info["test_recall"] = round(float(recall_score(y_test, pred, zero_division=0)), 4)
+            info["test_f1"] = round(float(f1_score(y_test, pred, zero_division=0)), 4)
+            info["test_roc_auc"] = round(float(roc_auc_score(y_test, prob)), 4)
 
     return info
